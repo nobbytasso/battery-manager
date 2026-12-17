@@ -2,6 +2,7 @@ package com.nobbytasso.batterymanager
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -117,6 +118,40 @@ class ParsePowerUseTest {
         assertTrue(r.getValue(10303).detail.contains("mobile_radio=512"))
         assertEquals("bg: 129\ncpu=129", r.getValue(1000).detail)
         assertEquals(70.4, r.getValue(0).mah, 1e-9)
+    }
+
+    /** 電源状態別の行から、電池駆動中の分だけを合計する */
+    @Test
+    fun onBatteryPower() {
+        val dump = """
+            |  Estimated power use (mAh):
+            |    Global
+            |      (on battery, screen on)
+            |      cpu: 238 apps: 239 duration: 2h 56m 32s 737ms 
+            |  UID 1000: 129 bg: 129
+            |      cpu=99.6 cpu:bg=99.6 camera=24.2 (39s 881ms) camera:bg=24.2 (39s 881ms)
+            |      (on battery, screen on) cpu=27.1 cpu:bg=27.1 camera=3.91 (13s 681ms) camera:bg=3.91 (13s 681ms)
+            |      (on battery, screen off/doze) cpu=43.2 cpu:bg=43.2 camera=15.0 (22s 493ms) camera:bg=15.0 (22s 493ms)
+            |      (not on battery, screen on) cpu=29.3 cpu:bg=29.3 camera=5.29 (3s 707ms) camera:bg=5.29 (3s 707ms)
+            |  UID u0a10: 2.00 bg: 2.00
+            |      wifi=2.00 wifi:bg=2.00
+            |      (not on battery, screen on) wifi=2.00 wifi:bg=2.00
+            |  UID u0a11: 1.00 fg: 1.00
+            |      cpu=0.504 wifi=0.504
+            |      (on battery, screen on) cpu=0.504 wifi=0.504
+            |  UID u0a12: 4.00
+            |      cpu=4.00
+            |
+        """.trimMargin()
+        val r = parse(dump)
+
+        assertEquals(27.1 + 3.91 + 43.2 + 15.0, r.getValue(1000).onBatteryMah!!, 1e-9)
+        // 電源接続中の記録しかない場合は 0
+        assertEquals(0.0, r.getValue(10010).onBatteryMah!!, 1e-9)
+        // 丸め誤差で合計を超えない
+        assertEquals(1.0, r.getValue(10011).onBatteryMah!!, 1e-9)
+        // 電源状態別の行が無い場合は不明
+        assertNull(r.getValue(10012).onBatteryMah)
     }
 
     @Test

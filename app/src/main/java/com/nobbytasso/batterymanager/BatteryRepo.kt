@@ -17,6 +17,8 @@ data class AppEntry(
     val isUpdatedSystem: Boolean,
     /** 前回のフル充電以降の推定消費量。権限がない・記録がない場合は null */
     val mah: Double?,
+    /** mah のうち電池駆動中（電源未接続時）の分。OS が電源状態別の内訳を出さない場合は null */
+    val onBatteryMah: Double?,
     /** batterystats の内訳（生テキスト） */
     val breakdown: String?,
     /** 同じ UID を共有するパッケージ数（mAh は UID 単位の値） */
@@ -32,9 +34,11 @@ data class Snapshot(
     val hasBattery: Boolean,
     val batteryError: String?,
     val totalMah: Double,
+    /** 電池駆動中の合計。OS が電源状態別の内訳を出さない場合は null */
+    val totalOnBatteryMah: Double?,
 )
 
-class UidPower(val mah: Double, val detail: String)
+class UidPower(val mah: Double, val detail: String, val onBatteryMah: Double?)
 
 object BatteryRepo {
     const val USAGE_WINDOW_MS = 24L * 60 * 60 * 1000
@@ -92,6 +96,7 @@ object BatteryRepo {
             }
         }
 
+        val hasOnBattery = power.values.any { it.onBatteryMah != null }
         val infos = pm.getInstalledApplications(0)
         val uidCount = infos.groupingBy { it.uid }.eachCount()
         val apps = infos.map { ai ->
@@ -104,6 +109,7 @@ object BatteryRepo {
                 isSystem = ai.flags and ApplicationInfo.FLAG_SYSTEM != 0,
                 isUpdatedSystem = ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0,
                 mah = if (power.isNotEmpty()) (p?.mah ?: 0.0) else null,
+                onBatteryMah = if (hasOnBattery) (p?.onBatteryMah ?: 0.0) else null,
                 breakdown = p?.detail?.takeIf { it.isNotEmpty() },
                 sharedCount = uidCount[ai.uid] ?: 1,
                 fgMs = u?.totalTimeInForeground ?: 0L,
@@ -116,6 +122,11 @@ object BatteryRepo {
             hasBattery = power.isNotEmpty(),
             batteryError = error,
             totalMah = power.values.sumOf { it.mah },
+            totalOnBatteryMah = if (hasOnBattery) {
+                power.values.sumOf { it.onBatteryMah ?: 0.0 }
+            } else {
+                null
+            },
         )
     }
 
@@ -131,6 +142,9 @@ object BatteryRepo {
     }
 
     private val UID_LINE = Regex("^\\s*[Uu][Ii][Dd] (\\S+): ([0-9.]+)(.*)$")
+    private val POWER_STATE_LINE = Regex("^\\s*\\(((?:not )?on battery)\\b[^)]*\\)(.*)$")
+    // "cpu=1.84" は部品ごとの合計、"cpu:fg=0.5" はその内数なので後者には一致させない
+    private val COMPONENT = Regex("(?:^|\\s)[^\\s=:()]+=([0-9.]+)")
     private val APP_UID = Regex("^u(\\d+)a(\\d+)$")
 
     private fun indentOf(s: String): Int {
@@ -152,6 +166,9 @@ object BatteryRepo {
      * UID 行が1行完結の形式（Android 12〜14）と、内訳が後続のインデント行に
      * 続く形式（それ以降）の両方を受け付ける。UID 行のインデントは見出しより
      * 深い場合と、見出しと同じ場合（Android 17）がある。
+     *
+     * 内訳に "(on battery, screen on) cpu=…" のような電源状態別の行があれば、
+     * 電池駆動中の行の部品別の値を合計して [UidPower.onBatteryMah] とする。
      */
     fun parsePowerUse(lines: Sequence<String>): Map<Int, UidPower> {
         val result = HashMap<Int, UidPower>()
@@ -160,11 +177,17 @@ object BatteryRepo {
         var curUid = -1
         var curMah = 0.0
         var curIndent = 0
+        var curOnBattery: Double? = null
         val sb = StringBuilder()
 
         fun flush() {
-            if (curUid >= 0) result[curUid] = UidPower(curMah, sb.toString().trim())
+            if (curUid >= 0) {
+                // 出力は有効数字3桁に丸められているため、合計値をわずかに超えることがある
+                val onBattery = curOnBattery?.coerceAtMost(curMah)
+                result[curUid] = UidPower(curMah, sb.toString().trim(), onBattery)
+            }
             curUid = -1
+            curOnBattery = null
             sb.setLength(0)
         }
 
@@ -195,6 +218,15 @@ object BatteryRepo {
             }
             if (curUid >= 0 && indent > curIndent) {
                 sb.append('\n').append(line.trim())
+                POWER_STATE_LINE.find(line)?.let { state ->
+                    val mah = if (state.groupValues[1] == "on battery") {
+                        COMPONENT.findAll(state.groupValues[2])
+                            .sumOf { it.groupValues[1].toDoubleOrNull() ?: 0.0 }
+                    } else {
+                        0.0
+                    }
+                    curOnBattery = (curOnBattery ?: 0.0) + mah
+                }
             } else {
                 flush()
             }

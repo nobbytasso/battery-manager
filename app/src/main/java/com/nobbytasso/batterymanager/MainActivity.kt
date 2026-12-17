@@ -32,6 +32,7 @@ class MainActivity : Activity() {
 
     private var sort = SORT_BATTERY
     private var showSystem = false
+    private var onBatteryOnly = false
     private var query = ""
     private var loadingNow = false
 
@@ -46,6 +47,7 @@ class MainActivity : Activity() {
         val prefs = getPreferences(Context.MODE_PRIVATE)
         sort = prefs.getInt(PREF_SORT, SORT_BATTERY).coerceIn(SORT_BATTERY, SORT_NAME)
         showSystem = prefs.getBoolean(PREF_SYSTEM, false)
+        onBatteryOnly = prefs.getBoolean(PREF_ON_BATTERY, false)
         query = savedInstanceState?.getString(STATE_QUERY) ?: ""
 
         list.adapter = adapter
@@ -76,6 +78,7 @@ class MainActivity : Activity() {
         getPreferences(Context.MODE_PRIVATE).edit()
             .putInt(PREF_SORT, sort)
             .putBoolean(PREF_SYSTEM, showSystem)
+            .putBoolean(PREF_ON_BATTERY, onBatteryOnly)
             .apply()
     }
 
@@ -115,14 +118,20 @@ class MainActivity : Activity() {
             }
         }
 
-        val byBattery = compareByDescending<AppEntry> { it.mah ?: 0.0 }.thenByDescending { it.fgMs }
-        val byTime = compareByDescending<AppEntry> { it.fgMs }.thenByDescending { it.mah ?: 0.0 }
+        // 電源状態別の内訳が無い OS では、設定に関わらず全体の値を使う
+        val onBatteryTotal = if (onBatteryOnly) snap.totalOnBatteryMah else null
+        val total = onBatteryTotal ?: snap.totalMah
+        val mahOf: (AppEntry) -> Double =
+            if (onBatteryTotal != null) { e -> e.onBatteryMah ?: 0.0 } else { e -> e.mah ?: 0.0 }
+
+        val byBattery = compareByDescending(mahOf).thenByDescending { it.fgMs }
+        val byTime = compareByDescending<AppEntry> { it.fgMs }.thenByDescending(mahOf)
         items = when (sort) {
             SORT_NAME -> items.sortedBy { it.label.lowercase(Locale.getDefault()) }
             SORT_TIME -> items.sortedWith(byTime)
             else -> items.sortedWith(if (snap.hasBattery) byBattery else byTime)
         }
-        adapter.set(items, snap)
+        adapter.set(items, snap.hasBattery, total, mahOf)
 
         if (items.isEmpty()) {
             empty.text = if (q.isNotEmpty()) "「$q」に一致するアプリはありません" else "表示できるアプリがありません"
@@ -134,7 +143,8 @@ class MainActivity : Activity() {
         val sb = StringBuilder()
         sb.append("${items.size} 個のアプリ")
         if (snap.hasBattery) {
-            sb.append(String.format(Locale.US, " ・ アプリ合計 %.0f mAh（前回のフル充電以降）", snap.totalMah))
+            val scope = if (onBatteryTotal != null) "・電池駆動中のみ" else ""
+            sb.append(String.format(Locale.US, " ・ アプリ合計 %.0f mAh（前回のフル充電以降%s）", total, scope))
         } else if (snap.hasUsage) {
             sb.append(" ・ 直近24時間の使用時間順（mAh表示は未設定：タップして設定）")
         } else {
@@ -209,13 +219,19 @@ class MainActivity : Activity() {
 
         menu.add(0, MENU_REFRESH, 1, "更新")
         menu.add(0, MENU_SORT, 2, "並び替え")
-        menu.add(0, MENU_SYSTEM, 3, "システムアプリを表示").setCheckable(true)
-        menu.add(0, MENU_SETUP, 4, "セットアップ")
+        menu.add(0, MENU_ON_BATTERY, 3, "電池駆動中のみ集計").setCheckable(true)
+        menu.add(0, MENU_SYSTEM, 4, "システムアプリを表示").setCheckable(true)
+        menu.add(0, MENU_SETUP, 5, "セットアップ")
         return true
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         menu.findItem(MENU_SYSTEM)?.isChecked = showSystem
+        menu.findItem(MENU_ON_BATTERY)?.let {
+            val available = BatteryRepo.snapshot?.totalOnBatteryMah != null
+            it.isEnabled = available
+            it.isChecked = available && onBatteryOnly
+        }
         return super.onPrepareOptionsMenu(menu)
     }
 
@@ -231,6 +247,11 @@ class MainActivity : Activity() {
                     d.dismiss()
                 }
                 .show()
+            MENU_ON_BATTERY -> {
+                onBatteryOnly = !onBatteryOnly
+                savePrefs()
+                render()
+            }
             MENU_SYSTEM -> {
                 showSystem = !showSystem
                 savePrefs()
@@ -246,15 +267,22 @@ class MainActivity : Activity() {
         private var items: List<AppEntry> = emptyList()
         private var useMah = false
         private var totalMah = 0.0
+        private var mahOf: (AppEntry) -> Double = { 0.0 }
         private var maxValue = 1.0
         private val icons = HashMap<String, Drawable>()
 
-        fun set(newItems: List<AppEntry>, snap: Snapshot) {
+        fun set(
+            newItems: List<AppEntry>,
+            showMah: Boolean,
+            total: Double,
+            mahSelector: (AppEntry) -> Double,
+        ) {
             items = newItems
-            useMah = snap.hasBattery
-            totalMah = snap.totalMah
+            useMah = showMah
+            totalMah = total
+            mahOf = mahSelector
             maxValue = if (useMah) {
-                newItems.maxOfOrNull { it.mah ?: 0.0 } ?: 0.0
+                newItems.maxOfOrNull(mahOf) ?: 0.0
             } else {
                 (newItems.maxOfOrNull { it.fgMs } ?: 0L).toDouble()
             }
@@ -285,7 +313,7 @@ class MainActivity : Activity() {
             val sub = v.findViewById<TextView>(R.id.sub)
             val ratio: Double
             if (useMah) {
-                val mah = e.mah ?: 0.0
+                val mah = mahOf(e)
                 value.text = String.format(Locale.US, "%.1f mAh", mah)
                 val pct = if (totalMah > 0) mah / totalMah * 100 else 0.0
                 sub.text = String.format(Locale.US, "%.1f%% ・ %s", pct, time)
@@ -309,8 +337,10 @@ class MainActivity : Activity() {
         private const val MENU_SYSTEM = 3
         private const val MENU_SETUP = 4
         private const val MENU_SEARCH = 5
+        private const val MENU_ON_BATTERY = 6
         private const val PREF_SORT = "sort"
         private const val PREF_SYSTEM = "show_system"
+        private const val PREF_ON_BATTERY = "on_battery_only"
         private const val STATE_QUERY = "query"
     }
 }

@@ -127,6 +127,16 @@ class DetailActivity : Activity() {
             if (mah != null) {
                 val pct = if (snap.totalMah > 0) mah / snap.totalMah * 100 else 0.0
                 sb.append(String.format(Locale.US, "推定消費量：%.2f mAh（アプリ合計の %.1f%%）\n", mah, pct))
+                val onBattery = entry.onBatteryMah
+                val onBatteryTotal = snap.totalOnBatteryMah
+                if (onBattery != null && onBatteryTotal != null) {
+                    val obPct = if (onBatteryTotal > 0) onBattery / onBatteryTotal * 100 else 0.0
+                    sb.append(
+                        String.format(
+                            Locale.US, "うち電池駆動中：%.2f mAh（電池駆動中の合計の %.1f%%）\n", onBattery, obPct
+                        )
+                    )
+                }
                 sb.append("集計期間：前回のフル充電以降\n")
                 if (entry.sharedCount > 1) {
                     sb.append("※ UID を ${entry.sharedCount} 個のアプリで共有しており、合算値です\n")
