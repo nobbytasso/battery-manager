@@ -1,0 +1,103 @@
+package com.nobbytasso.batterymanager
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ParsePowerUseTest {
+
+    private fun parse(text: String) = BatteryRepo.parsePowerUse(text.lineSequence())
+
+    @Test
+    fun singleLineFormat() {
+        val dump = """
+            |Statistics since last charge:
+            |  System starts: 0
+            |
+            |  Estimated power use (mAh):
+            |    Capacity: 4614, Computed drain: 812, actual drain: 784-830
+            |    Global
+            |      screen: 310 apps: 0.00 duration: 2h 3m 4s 5ms
+            |      cpu: 120 apps: 118 duration: 5h 0m 0s 0ms
+            |    UID u0a215: 30.2 fg: 15.1 bg: 2.30 ( screen=10.3 cpu=12.0 wifi=7.90 )
+            |    UID 1000: 44.5 ( cpu=40.1 sensors=4.40 )
+            |    UID 0: 12.0 ( cpu=12.0 )
+            |    UID u10a33: 1.50 ( cpu=1.50 )
+            |    UID u0i12: 0.5 ( cpu=0.5 )
+            |
+            |  All kernel wake locks:
+            |    UID u0a999: 99.9 ( should=not be read )
+        """.trimMargin()
+        val r = parse(dump)
+
+        assertEquals(30.2, r.getValue(10215).mah, 1e-9)
+        assertTrue(r.getValue(10215).detail.contains("screen=10.3"))
+        assertEquals(44.5, r.getValue(1000).mah, 1e-9)
+        assertEquals(12.0, r.getValue(0).mah, 1e-9)
+        // user 10 の app 33
+        assertEquals(1.5, r.getValue(1010033).mah, 1e-9)
+        // isolated UID と、セクション外の行は読まない
+        assertEquals(4, r.size)
+        assertFalse(r.containsKey(10999))
+    }
+
+    @Test
+    fun legacyFormat() {
+        val dump = """
+            |  Estimated power use (mAh):
+            |    Capacity: 3000, Computed drain: 500, actual drain: 480-510
+            |    Screen: 200 Excluded from smearing
+            |    Uid u0a120: 55.5 ( cpu=40.0 wake=15.5 ) Including smearing: 70.1 ( screen=14.6 )
+            |    Uid 1000: 20.0 ( cpu=20.0 )
+            |    Idle: 10.0 Excluded from smearing
+            |
+        """.trimMargin()
+        val r = parse(dump)
+
+        assertEquals(2, r.size)
+        assertEquals(55.5, r.getValue(10120).mah, 1e-9)
+        assertTrue(r.getValue(10120).detail.contains("Including smearing"))
+        assertEquals(20.0, r.getValue(1000).mah, 1e-9)
+    }
+
+    @Test
+    fun multiLineBreakdown() {
+        val dump = """
+            |  Estimated power use (mAh):
+            |    Capacity: 5000, Computed drain: 900, actual drain: 850-900
+            |    Global
+            |      screen: 400
+            |    UID u0a77: 12.5 fg: 10.0 bg: 2.50
+            |      screen=6.00 cpu=4.00
+            |      wifi=2.50
+            |    UID u0a78: 3.25
+            |      cpu=3.25
+            |
+        """.trimMargin()
+        val r = parse(dump)
+
+        assertEquals(2, r.size)
+        assertEquals(12.5, r.getValue(10077).mah, 1e-9)
+        val detail = r.getValue(10077).detail
+        assertTrue(detail.contains("fg: 10.0"))
+        assertTrue(detail.contains("screen=6.00 cpu=4.00"))
+        assertTrue(detail.contains("wifi=2.50"))
+        assertFalse(detail.contains("cpu=3.25"))
+        assertEquals("cpu=3.25", r.getValue(10078).detail)
+    }
+
+    @Test
+    fun noSection() {
+        assertTrue(parse("Battery History:\n  nothing here\n").isEmpty())
+        assertTrue(parse("").isEmpty())
+    }
+
+    @Test
+    fun durationFormatting() {
+        assertEquals("0分", formatDuration(0))
+        assertEquals("1分未満", formatDuration(30_000))
+        assertEquals("5分", formatDuration(5 * 60_000))
+        assertEquals("2時間3分", formatDuration(123 * 60_000))
+    }
+}

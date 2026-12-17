@@ -17,6 +17,7 @@ import android.widget.BaseAdapter
 import android.widget.ImageView
 import android.widget.ListView
 import android.widget.ProgressBar
+import android.widget.SearchView
 import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
@@ -25,11 +26,13 @@ class MainActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var list: ListView
+    private lateinit var empty: TextView
     private lateinit var loading: ProgressBar
     private val adapter = AppAdapter()
 
     private var sort = SORT_BATTERY
     private var showSystem = false
+    private var query = ""
     private var loadingNow = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,7 +40,13 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
         status = findViewById(R.id.status)
         list = findViewById(R.id.list)
+        empty = findViewById(R.id.empty)
         loading = findViewById(R.id.loading)
+
+        val prefs = getPreferences(Context.MODE_PRIVATE)
+        sort = prefs.getInt(PREF_SORT, SORT_BATTERY).coerceIn(SORT_BATTERY, SORT_NAME)
+        showSystem = prefs.getBoolean(PREF_SYSTEM, false)
+        query = savedInstanceState?.getString(STATE_QUERY) ?: ""
 
         list.adapter = adapter
         list.setOnItemClickListener { _, _, pos, _ ->
@@ -48,11 +57,26 @@ class MainActivity : Activity() {
         }
         status.setOnClickListener { showSetup() }
         status.text = "読み込み中…"
+
+        // 画面回転などで再生成された場合は、前回の結果をすぐ表示する
+        if (BatteryRepo.snapshot != null) render()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_QUERY, query)
     }
 
     override fun onResume() {
         super.onResume()
         reload()
+    }
+
+    private fun savePrefs() {
+        getPreferences(Context.MODE_PRIVATE).edit()
+            .putInt(PREF_SORT, sort)
+            .putBoolean(PREF_SYSTEM, showSystem)
+            .apply()
     }
 
     private fun reload() {
@@ -68,6 +92,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 loadingNow = false
+                if (isDestroyed) return@runOnUiThread
                 loading.visibility = View.INVISIBLE
                 if (snap != null) {
                     BatteryRepo.snapshot = snap
@@ -83,6 +108,12 @@ class MainActivity : Activity() {
         val snap = BatteryRepo.snapshot ?: return
         var items = snap.apps
         if (!showSystem) items = items.filter { !it.isSystem || it.isUpdatedSystem }
+        val q = query.trim()
+        if (q.isNotEmpty()) {
+            items = items.filter {
+                it.label.contains(q, ignoreCase = true) || it.pkg.contains(q, ignoreCase = true)
+            }
+        }
 
         val byBattery = compareByDescending<AppEntry> { it.mah ?: 0.0 }.thenByDescending { it.fgMs }
         val byTime = compareByDescending<AppEntry> { it.fgMs }.thenByDescending { it.mah ?: 0.0 }
@@ -92,6 +123,13 @@ class MainActivity : Activity() {
             else -> items.sortedWith(if (snap.hasBattery) byBattery else byTime)
         }
         adapter.set(items, snap)
+
+        if (items.isEmpty()) {
+            empty.text = if (q.isNotEmpty()) "「$q」に一致するアプリはありません" else "表示できるアプリがありません"
+            empty.visibility = View.VISIBLE
+        } else {
+            empty.visibility = View.GONE
+        }
 
         val sb = StringBuilder()
         sb.append("${items.size} 個のアプリ")
@@ -138,10 +176,41 @@ class MainActivity : Activity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_REFRESH, 0, "更新").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        menu.add(0, MENU_SORT, 1, "並び替え")
-        menu.add(0, MENU_SYSTEM, 2, "システムアプリを表示").setCheckable(true)
-        menu.add(0, MENU_SETUP, 3, "セットアップ")
+        val search = SearchView(actionBar?.themedContext ?: this)
+        search.queryHint = "アプリ名・パッケージ名"
+        search.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
+            override fun onQueryTextSubmit(text: String?): Boolean {
+                search.clearFocus()
+                return true
+            }
+
+            override fun onQueryTextChange(text: String?): Boolean {
+                val t = text ?: ""
+                if (t != query) {
+                    query = t
+                    render()
+                }
+                return true
+            }
+        })
+        val searchItem = menu.add(0, MENU_SEARCH, 0, "検索")
+        searchItem.setIcon(android.R.drawable.ic_menu_search)
+        searchItem.actionView = search
+        searchItem.setShowAsAction(
+            MenuItem.SHOW_AS_ACTION_IF_ROOM or MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW
+        )
+        if (query.isNotEmpty()) {
+            // 再生成時に検索語を復元する
+            val restored = query
+            searchItem.expandActionView()
+            search.setQuery(restored, false)
+            search.clearFocus()
+        }
+
+        menu.add(0, MENU_REFRESH, 1, "更新")
+        menu.add(0, MENU_SORT, 2, "並び替え")
+        menu.add(0, MENU_SYSTEM, 3, "システムアプリを表示").setCheckable(true)
+        menu.add(0, MENU_SETUP, 4, "セットアップ")
         return true
     }
 
@@ -157,12 +226,14 @@ class MainActivity : Activity() {
                 .setTitle("並び替え")
                 .setSingleChoiceItems(arrayOf("バッテリー使用量", "使用時間", "名前"), sort) { d, which ->
                     sort = which
+                    savePrefs()
                     render()
                     d.dismiss()
                 }
                 .show()
             MENU_SYSTEM -> {
                 showSystem = !showSystem
+                savePrefs()
                 render()
             }
             MENU_SETUP -> showSetup()
@@ -237,5 +308,9 @@ class MainActivity : Activity() {
         private const val MENU_SORT = 2
         private const val MENU_SYSTEM = 3
         private const val MENU_SETUP = 4
+        private const val MENU_SEARCH = 5
+        private const val PREF_SORT = "sort"
+        private const val PREF_SYSTEM = "show_system"
+        private const val STATE_QUERY = "query"
     }
 }

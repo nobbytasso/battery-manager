@@ -2,6 +2,7 @@ package com.nobbytasso.batterymanager
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.net.Uri
 import android.os.Bundle
@@ -19,6 +20,7 @@ import java.util.Locale
 class DetailActivity : Activity() {
 
     private lateinit var pkg: String
+    private var loadingNow = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +78,29 @@ class DetailActivity : Activity() {
             return
         }
         bind(info)
+
+        // プロセスが再生成された直後など、一覧のデータが無い場合は読み直す
+        if (BatteryRepo.snapshot == null && !loadingNow) {
+            loadingNow = true
+            val appCtx = applicationContext
+            Thread {
+                val snap = try {
+                    BatteryRepo.load(appCtx)
+                } catch (e: Exception) {
+                    null
+                }
+                runOnUiThread {
+                    loadingNow = false
+                    if (snap == null || isDestroyed) return@runOnUiThread
+                    BatteryRepo.snapshot = snap
+                    try {
+                        bind(packageManager.getPackageInfo(pkg, 0))
+                    } catch (e: Exception) {
+                        // 読み込み中にアンインストールされた
+                    }
+                }
+            }.start()
+        }
     }
 
     private fun bind(info: PackageInfo) {
@@ -126,10 +151,13 @@ class DetailActivity : Activity() {
         sb.append("インストール：").append(formatDate(info.firstInstallTime)).append('\n')
         sb.append("最終更新：").append(formatDate(info.lastUpdateTime)).append('\n')
         sb.append("UID：").append(ai?.uid ?: "-").append('\n')
+        val flags = ai?.flags ?: 0
+        val isSystem = flags and ApplicationInfo.FLAG_SYSTEM != 0
+        val isUpdatedSystem = flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
         val kind = when {
-            entry == null -> "-"
-            entry.isUpdatedSystem -> "システムアプリ（アップデート済み）"
-            entry.isSystem -> "システムアプリ"
+            ai == null -> "-"
+            isUpdatedSystem -> "システムアプリ（アップデート済み）"
+            isSystem -> "システムアプリ"
             else -> "ユーザーアプリ"
         }
         sb.append("種別：").append(kind)
@@ -137,11 +165,11 @@ class DetailActivity : Activity() {
 
         val btn = findViewById<Button>(R.id.btnUninstall)
         when {
-            entry?.isUpdatedSystem == true -> {
+            isUpdatedSystem -> {
                 btn.isEnabled = true
                 btn.text = "アップデートをアンインストール"
             }
-            entry?.isSystem == true -> {
+            isSystem -> {
                 btn.isEnabled = false
                 btn.text = "アンインストール不可（システムアプリ）"
             }

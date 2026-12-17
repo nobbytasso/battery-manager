@@ -2,7 +2,7 @@
 
 インストール済みアプリのバッテリー使用量を一覧表示し、詳細の確認・設定画面への移動・アンインストールができる Android アプリ。
 
-- 一覧：使用量（mAh）または使用時間の多い順、並び替え、システムアプリ表示切替
+- 一覧：使用量（mAh）または使用時間の多い順、並び替え、検索（アプリ名・パッケージ名）、システムアプリ表示切替（並び順と表示切替は保存されます）
 - 詳細：推定消費量と内訳、直近24時間の使用時間、最終使用、バージョン等
 - 管理：バッテリー設定（バックグラウンド制限）、アプリ情報（強制停止・無効化）、起動、アンインストール
 
@@ -13,11 +13,12 @@
 Android Studio で開いて実行、または:
 
 ```
+./gradlew testDebugUnitTest   # パーサの単体テスト
 ./gradlew assembleDebug
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
-GitHub に push すると `.github/workflows/build.yml` が APK をビルドし、Actions の Artifacts に `BatteryManager-debug` として出力します。
+GitHub に push すると `.github/workflows/build.yml` が単体テストを実行して APK をビルドし、Actions の Artifacts に `BatteryManager-debug` として出力します。
 
 ## 権限のセットアップ
 
