@@ -87,6 +87,38 @@ class ParsePowerUseTest {
         assertEquals("cpu=3.25", r.getValue(10078).detail)
     }
 
+    /** Pixel 11 Pro (Android 17) の実出力に基づく。UID 行が見出しと同じインデントになる */
+    @Test
+    fun uidAtHeaderIndent() {
+        val dump = """
+            |  Estimated power use (mAh):
+            |    Capacity: 4822, Computed drain: 3213, actual drain: 3213
+            |    Global
+            |    screen: 470 apps: 470
+            |    cpu: 867 apps: 891 duration: 17h 2m 31s 305ms 
+            |      (on battery, screen on)
+            |      screen: 192 apps: 192
+            |  UID u0a303: 538 fg: 0.0123 (2s 901ms) bg: 187 (2h 8m 55s 162ms)
+            |      screen=0.0692 cpu=4.08 mobile_radio=512
+            |      (on battery, screen on) screen=0.0692 cpu=1.84
+            |  UID 1000: 129 bg: 129
+            |      cpu=129
+            |  UID -5: 3.00
+            |      cpu=3.00
+            |  UID 0: 70.4 bg: 70.4
+            |
+            |  Per-app mobile ms per packet:
+            |    Uid 1001: 560 (66 packets over 36s 959ms) 22x
+        """.trimMargin()
+        val r = parse(dump)
+
+        assertEquals(setOf(10303, 1000, 0), r.keys)
+        assertEquals(538.0, r.getValue(10303).mah, 1e-9)
+        assertTrue(r.getValue(10303).detail.contains("mobile_radio=512"))
+        assertEquals("bg: 129\ncpu=129", r.getValue(1000).detail)
+        assertEquals(70.4, r.getValue(0).mah, 1e-9)
+    }
+
     @Test
     fun noSection() {
         assertTrue(parse("Battery History:\n  nothing here\n").isEmpty())

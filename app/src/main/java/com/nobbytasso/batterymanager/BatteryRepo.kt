@@ -150,7 +150,8 @@ object BatteryRepo {
     /**
      * `dumpsys batterystats` の "Estimated power use (mAh)" セクションを読む。
      * UID 行が1行完結の形式（Android 12〜14）と、内訳が後続のインデント行に
-     * 続く形式（それ以降）の両方を受け付ける。
+     * 続く形式（それ以降）の両方を受け付ける。UID 行のインデントは見出しより
+     * 深い場合と、見出しと同じ場合（Android 17）がある。
      */
     fun parsePowerUse(lines: Sequence<String>): Map<Int, UidPower> {
         val result = HashMap<Int, UidPower>()
@@ -175,21 +176,24 @@ object BatteryRepo {
                 }
                 continue
             }
-            if (line.isBlank() || indentOf(line) <= headerIndent) break
-
+            if (line.isBlank()) break
             val m = UID_LINE.find(line)
+            // Android 17 では UID 行が見出しと同じインデントで出力される
+            val indent = indentOf(line)
+            if (indent < headerIndent || (indent == headerIndent && m == null)) break
+
             if (m != null) {
                 flush()
                 val uid = parseUid(m.groupValues[1])
                 if (uid != null) {
                     curUid = uid
                     curMah = m.groupValues[2].toDoubleOrNull() ?: 0.0
-                    curIndent = indentOf(line)
+                    curIndent = indent
                     sb.append(m.groupValues[3].trim())
                 }
                 continue
             }
-            if (curUid >= 0 && indentOf(line) > curIndent) {
+            if (curUid >= 0 && indent > curIndent) {
                 sb.append('\n').append(line.trim())
             } else {
                 flush()
